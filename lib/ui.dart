@@ -218,3 +218,35 @@ class SfzAmount extends StatelessWidget {
     ]);
   }
 }
+
+/// A business logo, or its first letter when there is none (or it can't load).
+/// Logos from other websites load even when those sites block embedding.
+class MerchantLogo extends StatelessWidget {
+  const MerchantLogo({super.key, required this.url, required this.name, this.size = 40});
+  final String? url;
+  final String name;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final letter = Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(size * 0.28)),
+      child: Text(name.trim().isEmpty ? '?' : name.trim().characters.first.toUpperCase(),
+          style: TextStyle(color: brand, fontWeight: FontWeight.w800, fontSize: size * 0.42)),
+    );
+    final u = (url ?? '').trim();
+    if (u.isEmpty) return letter;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * 0.28),
+      child: Image.network(u,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+          errorBuilder: (_, _, _) => letter),
+    );
+  }
+}

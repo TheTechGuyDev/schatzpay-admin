@@ -163,7 +163,7 @@ class _AdminShellState extends State<AdminShell> {
       ),
     );
     if (wide) {
-      return Scaffold(body: Row(children: [_nav(), const VerticalDivider(width: 1, color: line), Expanded(child: body)]));
+      return Scaffold(body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_nav(), const VerticalDivider(width: 1, color: line), Expanded(child: body)]));
     }
     return Scaffold(
       appBar: AppBar(backgroundColor: Colors.white, title: Text(_items[_page].$2)),
@@ -185,7 +185,6 @@ class AdminOverview extends StatefulWidget {
 class _AdminOverviewState extends State<AdminOverview> {
   List<Map<String, dynamic>>? _m;
   Map<String, dynamic> _month = {};
-  List<Map<String, dynamic>> _history = [];
 
   @override
   void initState() {
@@ -198,13 +197,11 @@ class _AdminOverviewState extends State<AdminOverview> {
       final r = await Future.wait([
         sb.rpc('sp_admin_merchants'),
         sb.rpc('sp_admin_month_totals'),
-        sb.rpc('sp_admin_month_history', params: {'p_months': 24}),
       ]);
       if (!mounted) return;
       setState(() {
         _m = [for (final e in r[0] as List) Map<String, dynamic>.from(e)];
         _month = Map<String, dynamic>.from(r[1] as Map);
-        _history = [for (final e in r[2] as List) Map<String, dynamic>.from(e)];
       });
     } catch (e) {
       if (mounted) {
@@ -268,45 +265,7 @@ class _AdminOverviewState extends State<AdminOverview> {
         ]),
       ),
       const SizedBox(height: 18),
-      CardBox(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('History', style: TextStyle(color: ink, fontSize: 17, fontWeight: FontWeight.w800)),
-          const Text('Money processed and fees earned in past months', style: TextStyle(color: soft, fontSize: 13)),
-          const SizedBox(height: 10),
-          if (_history.isEmpty)
-            const Empty(Icons.history_rounded, 'No past months yet', 'Each month moves here when it ends.')
-          else ...[
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 6),
-              child: Row(children: [
-                Expanded(flex: 3, child: Text('Month', style: TextStyle(color: soft, fontWeight: FontWeight.w700))),
-                Expanded(flex: 3, child: Text('Processed', style: TextStyle(color: soft, fontWeight: FontWeight.w700))),
-                Expanded(flex: 3, child: Text('Fees earned', style: TextStyle(color: soft, fontWeight: FontWeight.w700))),
-                Expanded(flex: 2, child: Text('Payments', style: TextStyle(color: soft, fontWeight: FontWeight.w700))),
-              ]),
-            ),
-            const Divider(height: 1, color: line),
-            for (final h in _history)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(children: [
-                  Expanded(flex: 3, child: Text('${h['label']}', style: const TextStyle(color: ink, fontWeight: FontWeight.w600))),
-                  Expanded(
-                      flex: 3,
-                      child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: SfzAmount(h['volume_sfz'] as num?, style: const TextStyle(color: ink)))),
-                  Expanded(
-                      flex: 3,
-                      child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: SfzAmount(h['fees_sfz'] as num?, style: const TextStyle(color: green)))),
-                  Expanded(flex: 2, child: Text('${h['payments'] ?? 0}', style: const TextStyle(color: ink))),
-                ]),
-              ),
-          ],
-        ]),
-      ),
+      const HistoryCard(),
     ]);
   }
 }
@@ -327,11 +286,7 @@ class MerchantTile extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
           child: Row(children: [
-            CircleAvatar(
-              backgroundColor: tint,
-              child: Text('${row['business_name'] ?? '?'}'.characters.first.toUpperCase(),
-                  style: const TextStyle(color: brand, fontWeight: FontWeight.w800)),
-            ),
+            MerchantLogo(url: '${row['logo_url'] ?? ''}', name: '${row['business_name'] ?? ''}', size: 40),
             const SizedBox(width: 12),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -571,7 +526,13 @@ class _MerchantReviewState extends State<MerchantReview> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.white,
-        title: Text(m == null ? 'Merchant' : '${m['business_name']}'),
+        title: m == null
+            ? const Text('Merchant')
+            : Row(children: [
+                MerchantLogo(url: '${m['logo_url'] ?? ''}', name: '${m['business_name'] ?? ''}', size: 34),
+                const SizedBox(width: 10),
+                Expanded(child: Text('${m['business_name']}')),
+              ]),
         actions: [if (m != null) Padding(padding: const EdgeInsets.only(right: 16), child: StatusChip('${m['status']}'))],
       ),
       body: m == null
@@ -1782,6 +1743,11 @@ class _FlagsPageState extends State<FlagsPage> {
     }
     setState(() => _busy.add(id));
     try {
+      // A flagged file is removed from storage first, then the record.
+      final path = '${f['file_path'] ?? ''}';
+      if (action == 'delete' && path.isNotEmpty && !path.startsWith('http') && '${f['bucket'] ?? ''}'.isNotEmpty) {
+        await sb.storage.from('${f['bucket']}').remove([path]);
+      }
       await sb.rpc('sp_admin_flag_action', params: {'p_flag': id, 'p_action': action});
       if (mounted) {
         toast(context, switch (action) {
@@ -1817,8 +1783,8 @@ class _FlagsPageState extends State<FlagsPage> {
     final status = '${f['status']}';
     final reasons = [for (final r in (f['reasons'] as List? ?? [])) '$r'];
     final busy = _busy.contains(id);
-    final canDelete = !fraud && f['source'] != 'merchant_kyc' && f['source'] != 'director_kyc' &&
-        !(f['source'] == 'merchant_profile' && f['field'] == 'business_name');
+    // Flagged words and images can be deleted any time, also after review.
+    final canDelete = !fraud && status != 'deleted';
     return CardBox(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
@@ -1869,14 +1835,14 @@ class _FlagsPageState extends State<FlagsPage> {
                 onPressed: () => _openFile(f),
                 icon: const Icon(Icons.open_in_new_rounded, size: 18),
                 label: const Text('Open file')),
+          if (canDelete)
+            FilledButton.icon(
+              onPressed: busy ? null : () => _act(f, 'delete'),
+              style: FilledButton.styleFrom(backgroundColor: red),
+              icon: const Icon(Icons.delete_outline_rounded, size: 18),
+              label: Text('${f['file_path'] ?? ''}'.isNotEmpty ? 'Delete file' : 'Delete'),
+            ),
           if (_tab == 'open') ...[
-            if (canDelete)
-              FilledButton.icon(
-                onPressed: busy ? null : () => _act(f, 'delete'),
-                style: FilledButton.styleFrom(backgroundColor: red),
-                icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                label: const Text('Delete'),
-              ),
             OutlinedButton.icon(
               onPressed: busy ? null : () => _act(f, fraud ? 'dismiss' : 'restore'),
               icon: Icon(fraud ? Icons.check_rounded : Icons.restore_rounded, size: 18),
@@ -2017,15 +1983,7 @@ class _TopMerchantsPageState extends State<TopMerchantsPage> {
                                 style: TextStyle(
                                     color: i < 3 ? brand : soft, fontWeight: FontWeight.w900, fontSize: 16)),
                           ),
-                          CircleAvatar(
-                            radius: 18,
-                            backgroundColor: tint,
-                            backgroundImage: '${r['logo_url'] ?? ''}'.isNotEmpty ? NetworkImage('${r['logo_url']}') : null,
-                            child: '${r['logo_url'] ?? ''}'.isEmpty
-                                ? Text('${r['merchant_name'] ?? '?'}'.characters.first.toUpperCase(),
-                                    style: const TextStyle(color: brand, fontWeight: FontWeight.w800))
-                                : null,
-                          ),
+                          MerchantLogo(url: '${r['logo_url'] ?? ''}', name: '${r['merchant_name'] ?? ''}', size: 36),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -2142,5 +2100,157 @@ class _AdminAuditPageState extends State<AdminAuditPage> {
                   ]),
       ),
     ]);
+  }
+}
+
+
+// ---------------------------------------------------------------------
+// HISTORY: money processed and fees earned, by day, week, month or year.
+// ---------------------------------------------------------------------
+class HistoryCard extends StatefulWidget {
+  const HistoryCard({super.key});
+
+  @override
+  State<HistoryCard> createState() => _HistoryCardState();
+}
+
+class _HistoryCardState extends State<HistoryCard> {
+  String _period = 'month';
+  List<Map<String, dynamic>>? _rows;
+  Map<String, dynamic>? _all;
+
+  static const _periods = [
+    ('day', 'Day'),
+    ('week', 'Week'),
+    ('month', 'Month'),
+    ('year', 'Year'),
+    ('all', 'All'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _rows = null;
+      _all = null;
+    });
+    try {
+      if (_period == 'all') {
+        final r = await sb.rpc('sp_admin_all_time');
+        if (mounted) setState(() {
+          _all = Map<String, dynamic>.from(r as Map);
+          _rows = [];
+        });
+      } else {
+        final r = await sb.rpc('sp_admin_history', params: {'p_period': _period});
+        if (mounted) setState(() => _rows = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _rows = []);
+        toast(context, errText(e), error: true);
+      }
+    }
+  }
+
+  Widget _tile(String label, num volume, num fees, int count, double share, {bool now = false}) => Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: now ? tint : pageBg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: now ? brand.withValues(alpha: 0.35) : line),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: Text(label, style: const TextStyle(color: ink, fontWeight: FontWeight.w700, fontSize: 14.5)),
+            ),
+            if (now)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(color: brand, borderRadius: BorderRadius.circular(20)),
+                child: const Text('So far', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+              ),
+          ]),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: share.clamp(0.02, 1.0),
+              minHeight: 8,
+              backgroundColor: line,
+              valueColor: const AlwaysStoppedAnimation(brand),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(spacing: 18, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Processed ', style: TextStyle(color: soft, fontSize: 12.5)),
+              SfzAmount(volume, style: const TextStyle(color: ink, fontWeight: FontWeight.w800, fontSize: 14)),
+            ]),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Fees earned ', style: TextStyle(color: soft, fontSize: 12.5)),
+              SfzAmount(fees, style: const TextStyle(color: green, fontWeight: FontWeight.w800, fontSize: 14)),
+            ]),
+            Text('$count payment${count == 1 ? '' : 's'}', style: const TextStyle(color: soft, fontSize: 12.5)),
+          ]),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    final maxV = (rows ?? []).fold<num>(0, (a, r) => ((r['volume_sfz'] as num?) ?? 0) > a ? (r['volume_sfz'] as num) : a);
+    return CardBox(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('History', style: TextStyle(color: ink, fontSize: 17, fontWeight: FontWeight.w800)),
+              Text('Money processed and fees earned', style: TextStyle(color: soft, fontSize: 13)),
+            ]),
+          ),
+          Wrap(spacing: 6, children: [
+            for (final (k, l) in _periods)
+              ChoiceChip(
+                label: Text(l),
+                selected: _period == k,
+                onSelected: (_) {
+                  _period = k;
+                  _load();
+                },
+              ),
+          ]),
+        ]),
+        const SizedBox(height: 14),
+        if (rows == null)
+          const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(color: brand)))
+        else if (_period == 'all' && _all != null)
+          _tile(
+            _all!['first_at'] == null ? 'All time' : 'All time (since ${when(_all!['first_at']).split(',').first})',
+            (_all!['volume_sfz'] as num?) ?? 0,
+            (_all!['fees_sfz'] as num?) ?? 0,
+            (_all!['payments'] as num?)?.toInt() ?? 0,
+            1,
+          )
+        else if (rows.isEmpty)
+          const Empty(Icons.history_rounded, 'No payments in this range', 'Paid payments show here by period.')
+        else
+          for (final r in rows)
+            _tile(
+              '${r['label']}',
+              (r['volume_sfz'] as num?) ?? 0,
+              (r['fees_sfz'] as num?) ?? 0,
+              (r['payments'] as num?)?.toInt() ?? 0,
+              maxV > 0 ? ((r['volume_sfz'] as num?) ?? 0) / maxV : 0,
+              now: r['current_period'] == true,
+            ),
+      ]),
+    );
   }
 }
