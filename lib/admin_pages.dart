@@ -654,7 +654,7 @@ class _AllPaymentsPageState extends State<AllPaymentsPage> {
     final q = _q.toLowerCase();
     final rows = (_rows ?? [])
         .where((r) => q.isEmpty ||
-            '${r['reference']} ${r['merchant_name']} ${r['payer_name']} ${r['payer_account']}'.toLowerCase().contains(q))
+            '${r['sp_reference']} ${r['reference']} ${r['merchant_name']} ${r['payer_name']} ${r['payer_account']}'.toLowerCase().contains(q))
         .toList();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const PageTitle('Payments', sub: 'Every SchatzPay payment'),
@@ -679,7 +679,8 @@ class _AllPaymentsPageState extends State<AllPaymentsPage> {
                               Text('${r['merchant_name']}  ←  ${r['payer_name'] ?? '-'}',
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
-                              Text('${r['reference']} · ${when(r['paid_at'] ?? r['created_at'])}',
+                              Text('${r['sp_reference'] ?? r['reference']}'
+                                  '${_orderRef(r)} · ${when(r['paid_at'] ?? r['created_at'])}',
                                   style: const TextStyle(color: soft, fontSize: 12.5)),
                             ]),
                           ),
@@ -2253,4 +2254,13 @@ class _HistoryCardState extends State<HistoryCard> {
       ]),
     );
   }
+}
+
+/// The merchant's own order reference, shown next to the SchatzPay one when it differs.
+String _orderRef(Map r) {
+  final o = '${r['reference'] ?? ''}';
+  if (o.isEmpty || o == '${r['sp_reference'] ?? ''}' || o.startsWith('LINK-') || r['sp_reference'] == null) {
+    return '';
+  }
+  return ' · Order $o';
 }
