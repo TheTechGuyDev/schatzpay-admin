@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:web/web.dart' as web;
 
@@ -53,6 +54,17 @@ class _AdminShellState extends State<AdminShell> {
     <String>{}, // Audit log (Main, Directors, Managers)
   ];
 
+  int _inboxUnread = 0; // Merchant inbox badge
+  Timer? _inboxPoll;
+
+  Future<void> _refreshInbox() async {
+    try {
+      final r = await sb.rpc('sp_admin_inbox_unread');
+      final n = (r as num?)?.toInt() ?? 0;
+      if (mounted && n != _inboxUnread) setState(() => _inboxUnread = n);
+    } catch (_) {}
+  }
+
   String _role = '';
   bool _can(int i) {
     if (_role == 'main' || _role == 'director') return true;
@@ -67,7 +79,9 @@ class _AdminShellState extends State<AdminShell> {
     super.initState();
     sb.rpc('sp_my_admin_role').then((r) {
       if (mounted) setState(() => _role = '${r ?? ''}');
+      _refreshInbox();
     }).catchError((_) {});
+    _inboxPoll = Timer.periodic(const Duration(seconds: 30), (_) => _refreshInbox());
     void changed(_) {
       _deb?.cancel();
       _deb = Timer(const Duration(milliseconds: 700), () => _tick.value++);
@@ -77,6 +91,11 @@ class _AdminShellState extends State<AdminShell> {
         .channel('admin-live')
         .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'merchants', callback: changed)
         .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'sp_payments', callback: changed)
+        .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'merchant_admin_messages',
+            callback: (_) => _refreshInbox())
         .subscribe();
   }
 
@@ -84,6 +103,7 @@ class _AdminShellState extends State<AdminShell> {
   void dispose() {
     _ch?.unsubscribe();
     _deb?.cancel();
+    _inboxPoll?.cancel();
     super.dispose();
   }
 
@@ -114,6 +134,14 @@ class _AdminShellState extends State<AdminShell> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   leading: Icon(it.$1),
                   title: Text(it.$2, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  trailing: i == 6 && _inboxUnread > 0
+                      ? Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(12)),
+                          child: Text('$_inboxUnread',
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
+                        )
+                      : null,
                   onTap: () {
                     setState(() => _page = i);
                     if (drawer) Navigator.pop(context);
@@ -153,7 +181,7 @@ class _AdminShellState extends State<AdminShell> {
                   'Ask a main admin if you need this page.'),
               4 => const AdminsPage(),
               5 => const AdminSupportPage(),
-              6 => const MerchantInboxPage(),
+              6 => MerchantInboxPage(onRead: _refreshInbox),
               7 => const FlagsPage(),
               8 => const TopMerchantsPage(),
               _ => const AdminAuditPage(),
@@ -1290,7 +1318,8 @@ String _roleName(String r) => _adminRoles.where((x) => x.$1 == r).map((x) => x.$
 // MERCHANT INBOX: businesses writing to the SchatzPay team.
 // ---------------------------------------------------------------------
 class MerchantInboxPage extends StatefulWidget {
-  const MerchantInboxPage({super.key});
+  const MerchantInboxPage({super.key, this.onRead});
+  final VoidCallback? onRead; // refreshes the menu badge
 
   @override
   State<MerchantInboxPage> createState() => _MerchantInboxPageState();
@@ -1373,10 +1402,11 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
     try {
       final m = await sb
           .from('merchant_admin_messages')
-          .select('sender, sender_name, body, created_at')
+          .select('sender, sender_name, body, created_at, file_path, file_name, file_mime')
           .eq('merchant_id', '${r['merchant_id']}')
           .order('created_at', ascending: true);
       await sb.rpc('sp_inbox_mark_read', params: {'p_merchant': r['merchant_id'], 'p_as_admin': true});
+      widget.onRead?.call();
       if (mounted && _open?['merchant_id'] == r['merchant_id']) {
         setState(() => _msgs = [for (final e in m as List) Map<String, dynamic>.from(e)]);
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1406,6 +1436,58 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
     if (t.isEmpty) return;
     _text.clear();
     await _do('sp_admin_inbox_reply', {'p_body': t});
+  }
+
+  /// Send a photo or document to the merchant (joins the chat if needed).
+  Future<void> _attach() async {
+    final o = _open;
+    if (o == null || _busy) return;
+    final files = await FilePicker.pickFiles();
+    if (files.isEmpty) return;
+    final f = files.first;
+    final bytes = await f.readAsBytes();
+    if (bytes.length > 10 * 1024 * 1024) {
+      if (mounted) toast(context, 'File is too large (max 10 MB)', error: true);
+      return;
+    }
+    final mime = switch ((f.extension ?? '').toLowerCase()) {
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      'gif' => 'image/gif',
+      'pdf' => 'application/pdf',
+      'txt' => 'text/plain',
+      _ => 'application/octet-stream',
+    };
+    final safe = f.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final path = '${o['merchant_id']}/${DateTime.now().millisecondsSinceEpoch}_$safe';
+    setState(() => _busy = true);
+    try {
+      await sb.storage.from('merchant-inbox-files').uploadBinary(path, bytes,
+          fileOptions: FileOptions(contentType: mime));
+      await sb.rpc('sp_inbox_send_file', params: {
+        'p_merchant': o['merchant_id'],
+        'p_path': path,
+        'p_name': f.name,
+        'p_mime': mime,
+        'p_size': bytes.length,
+        'p_as_admin': true,
+      });
+      await _load();
+      await _openThread(o, keep: true);
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _openFile(Map<String, dynamic> m) async {
+    try {
+      final url = await sb.storage.from('merchant-inbox-files').createSignedUrl('${m['file_path']}', 600);
+      web.window.open(url, '_blank');
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
   }
 
   Future<void> _train() async {
@@ -1505,7 +1587,21 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
             Text(s == 'ai' ? 'SchatzPay Assistant' : '${m['sender_name'] ?? ''}',
                 style: TextStyle(color: team ? brand : ink, fontWeight: FontWeight.w800, fontSize: 12.5)),
           ]),
-          SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
+          if ('${m['file_path'] ?? ''}'.isNotEmpty)
+            InkWell(
+              onTap: () => _openFile(m),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon('${m['file_mime']}'.startsWith('image/') ? Icons.image_outlined : Icons.insert_drive_file_outlined,
+                    color: brand, size: 20),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text('${m['file_name'] ?? 'File'}',
+                      style: const TextStyle(color: ink, decoration: TextDecoration.underline)),
+                ),
+              ]),
+            )
+          else
+            SelectableText('${m['body']}', style: const TextStyle(color: ink, height: 1.35)),
           Align(
             alignment: Alignment.bottomRight,
             child: Text(when(m['created_at']), style: const TextStyle(color: soft, fontSize: 11)),
@@ -1567,6 +1663,11 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
       Padding(
         padding: const EdgeInsets.all(12),
         child: Row(children: [
+          IconButton(
+            tooltip: 'Send a photo or file',
+            onPressed: _busy ? null : _attach,
+            icon: const Icon(Icons.attach_file_rounded, color: brand),
+          ),
           Expanded(
             child: TextField(
               controller: _text,
