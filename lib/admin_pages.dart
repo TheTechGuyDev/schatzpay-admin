@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'reply_assist.dart';
+import 'schatzauth_admin.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -38,6 +40,7 @@ class _AdminShellState extends State<AdminShell> {
     (Icons.flag_outlined, 'Flags'),
     (Icons.emoji_events_outlined, 'Top merchants'),
     (Icons.fact_check_outlined, 'Audit log'),
+    (Icons.verified_user_outlined, 'SchatzAuth'),
   ];
 
   // Which admin roles see each page (Main admins see everything).
@@ -52,6 +55,7 @@ class _AdminShellState extends State<AdminShell> {
     {'support'}, // Flags
     {'finance'}, // Top merchants
     <String>{}, // Audit log (Main, Directors, Managers)
+    {'finance'}, // SchatzAuth
   ];
 
   int _inboxUnread = 0; // Merchant inbox badge
@@ -184,6 +188,7 @@ class _AdminShellState extends State<AdminShell> {
               6 => MerchantInboxPage(onRead: _refreshInbox),
               7 => const FlagsPage(),
               8 => const TopMerchantsPage(),
+              10 => const SchatzAuthAdminPage(),
               _ => const AdminAuditPage(),
             },
           ),
@@ -1659,6 +1664,12 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
               ? const Center(child: CircularProgressIndicator(color: brand))
               : ListView(controller: _scroll, padding: const EdgeInsets.all(16), children: [for (final m in _msgs!) _bubble(m)]),
         ),
+      ),
+      ReplyAssist(
+        controller: _text,
+        scope: 'schatzpay',
+        chatId: '${o['merchant_id']}',
+        brand: brand,
       ),
       Padding(
         padding: const EdgeInsets.all(12),
