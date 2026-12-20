@@ -142,7 +142,8 @@ class _SchatzAuthAdminPageState extends State<SchatzAuthAdminPage> {
   @override
   Widget build(BuildContext context) {
     final f = NumberFormat('#,##0');
-    return ListView(padding: const EdgeInsets.all(24), children: [
+    // The admin shell already scrolls each page, so use a plain Column.
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       PageTitle('SchatzAuth',
           sub: 'Plans businesses buy to send verification codes in SchatzApp.',
           action: _d == null ? null : PrimaryButton('New plan', () => _editPlan(), icon: Icons.add_rounded)),
