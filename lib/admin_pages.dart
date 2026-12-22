@@ -1,3 +1,4 @@
+import 'accounts_admin.dart';
 import 'dart:async';
 
 import 'reply_assist.dart';
@@ -41,6 +42,7 @@ class _AdminShellState extends State<AdminShell> {
     (Icons.emoji_events_outlined, 'Top merchants'),
     (Icons.fact_check_outlined, 'Audit log'),
     (Icons.verified_user_outlined, 'SchatzAuth'),
+    (Icons.point_of_sale_rounded, 'Merchant accounts'),
   ];
 
   // Which admin roles see each page (Main admins see everything).
@@ -56,6 +58,7 @@ class _AdminShellState extends State<AdminShell> {
     {'finance'}, // Top merchants
     <String>{}, // Audit log (Main, Directors, Managers)
     {'finance'}, // SchatzAuth
+    {'reviewer'}, // Merchant accounts
   ];
 
   int _inboxUnread = 0; // Merchant inbox badge
@@ -189,6 +192,7 @@ class _AdminShellState extends State<AdminShell> {
               7 => const FlagsPage(),
               8 => const TopMerchantsPage(),
               10 => const SchatzAuthAdminPage(),
+              11 => const AccountsAdminPage(),
               _ => const AdminAuditPage(),
             },
           ),
