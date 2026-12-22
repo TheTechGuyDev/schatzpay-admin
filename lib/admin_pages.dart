@@ -42,7 +42,7 @@ class _AdminShellState extends State<AdminShell> {
     (Icons.emoji_events_outlined, 'Top merchants'),
     (Icons.fact_check_outlined, 'Audit log'),
     (Icons.verified_user_outlined, 'SchatzAuth'),
-    (Icons.point_of_sale_rounded, 'Merchant accounts'),
+    (Icons.storefront_rounded, 'Merchant accounts'),
   ];
 
   // Which admin roles see each page (Main admins see everything).
@@ -64,13 +64,25 @@ class _AdminShellState extends State<AdminShell> {
   int _inboxUnread = 0; // Merchant inbox badge
   Timer? _inboxPoll;
 
+  // Badges for other pages: merchants waiting for review, open flags and
+  // requests for more merchant accounts (page index -> count).
+  Map<int, int> _badges = const {};
+
   Future<void> _refreshInbox() async {
     try {
       final r = await sb.rpc('sp_admin_inbox_unread');
       final n = (r as num?)?.toInt() ?? 0;
       if (mounted && n != _inboxUnread) setState(() => _inboxUnread = n);
     } catch (_) {}
+    try {
+      final b = Map<String, dynamic>.from(await sb.rpc('sp_admin_badges') as Map);
+      int v(String k) => (b[k] as num?)?.toInt() ?? 0;
+      final next = {1: v('merchants'), 7: v('flags'), 11: v('account_requests')};
+      if (mounted) setState(() => _badges = next);
+    } catch (_) {}
   }
+
+  int _badgeFor(int i) => i == 6 ? _inboxUnread : (_badges[i] ?? 0);
 
   String _role = '';
   bool _can(int i) {
@@ -141,11 +153,11 @@ class _AdminShellState extends State<AdminShell> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   leading: Icon(it.$1),
                   title: Text(it.$2, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  trailing: i == 6 && _inboxUnread > 0
+                  trailing: _badgeFor(i) > 0
                       ? Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(12)),
-                          child: Text('$_inboxUnread',
+                          child: Text('${_badgeFor(i)}',
                               style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
                         )
                       : null,
@@ -1440,6 +1452,25 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
     if (mounted) setState(() => _busy = false);
   }
 
+  /// Admin starts a chat with any business (e.g. a follow-up on a request
+  /// for more accounts). The reason is shown to the merchant as a topic.
+  Future<void> _newChat() async {
+    final r = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => const _NewChatDialog());
+    if (r == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await sb.rpc('sp_admin_inbox_start',
+          params: {'p_merchant': r['merchant_id'], 'p_reason': r['reason'], 'p_body': r['body']});
+      await _load();
+      final row = _rows?.where((x) => x['merchant_id'] == r['merchant_id']).firstOrNull;
+      setState(() => _tab = 'answering');
+      if (row != null) await _openThread(row);
+    } catch (e) {
+      if (mounted) toast(context, errText(e), error: true);
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
   Future<void> _reply() async {
     final t = _text.text.trim();
     if (t.isEmpty) return;
@@ -1713,11 +1744,22 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
         .toList();
     int count(String t) => all?.where((r) => '${r['status'] ?? 'waiting'}' == t).length ?? 0;
     final list = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      TextField(
-        controller: _search,
-        onChanged: (_) => setState(() {}),
-        decoration: field('Search businesses or messages').copyWith(prefixIcon: const Icon(Icons.search_rounded)),
-      ),
+      Row(children: [
+        Expanded(
+          child: TextField(
+            controller: _search,
+            onChanged: (_) => setState(() {}),
+            decoration: field('Search businesses or messages').copyWith(prefixIcon: const Icon(Icons.search_rounded)),
+          ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton.icon(
+          onPressed: _busy ? null : _newChat,
+          style: FilledButton.styleFrom(backgroundColor: brand),
+          icon: const Icon(Icons.edit_square, size: 18),
+          label: const Text('New message'),
+        ),
+      ]),
       const SizedBox(height: 10),
       Wrap(spacing: 6, runSpacing: 6, children: [
         for (final (k, l) in _tabs)
@@ -1791,6 +1833,105 @@ class _MerchantInboxPageState extends State<MerchantInboxPage> {
           ]),
         ),
     ]);
+  }
+}
+
+class _NewChatDialog extends StatefulWidget {
+  const _NewChatDialog();
+  @override
+  State<_NewChatDialog> createState() => _NewChatDialogState();
+}
+
+class _NewChatDialogState extends State<_NewChatDialog> {
+  static const _reasons = ['More accounts follow-up', 'Policy or compliance', 'Other'];
+  List<Map<String, dynamic>> _all = [];
+  Map<String, dynamic>? _pick;
+  String _reason = _reasons.first;
+  final _q = TextEditingController();
+  final _body = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    sb.rpc('sp_admin_merchants').then((r) {
+      if (mounted) setState(() => _all = [for (final e in r as List) Map<String, dynamic>.from(e)]);
+    }).catchError((e) {
+      if (mounted) toast(context, errText(e), error: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _q.dispose();
+    _body.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _q.text.trim().toLowerCase();
+    final hits = q.isEmpty
+        ? const <Map<String, dynamic>>[]
+        : _all.where((m) => '${m['business_name']} ${m['owner_account'] ?? ''}'.toLowerCase().contains(q)).take(6).toList();
+    return AlertDialog(
+      title: const Text('Message a business'),
+      content: SizedBox(
+        width: 480,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (_pick == null) ...[
+            TextField(
+              controller: _q,
+              autofocus: true,
+              onChanged: (_) => setState(() {}),
+              decoration: field('Search business name').copyWith(prefixIcon: const Icon(Icons.search_rounded)),
+            ),
+            for (final m in hits)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.storefront_rounded, color: brand),
+                title: Text('${m['business_name']}'),
+                subtitle: Text('${m['status']}'),
+                onTap: () => setState(() => _pick = m),
+              ),
+          ] else
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.storefront_rounded, color: brand),
+              title: Text('${_pick!['business_name']}', style: const TextStyle(fontWeight: FontWeight.w800)),
+              trailing: TextButton(onPressed: () => setState(() => _pick = null), child: const Text('Change')),
+            ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            initialValue: _reason,
+            decoration: field('Reason'),
+            items: [for (final r in _reasons) DropdownMenuItem(value: r, child: Text(r))],
+            onChanged: (v) => setState(() => _reason = v ?? _reason),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _body,
+            minLines: 3,
+            maxLines: 6,
+            maxLength: 4000,
+            onChanged: (_) => setState(() {}),
+            decoration: field('Message'),
+          ),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        PrimaryButton(
+          'Send',
+          _pick == null || _body.text.trim().isEmpty
+              ? null
+              : () => Navigator.pop(context, {
+                    'merchant_id': _pick!['id'],
+                    'reason': _reason,
+                    'body': _body.text.trim(),
+                  }),
+        ),
+      ],
+    );
   }
 }
 

@@ -176,9 +176,17 @@ class _AccountsAdminPageState extends State<AccountsAdminPage> {
                     style: const TextStyle(color: ink, fontWeight: FontWeight.w700)),
                 SelectableText('${a['account_number']} · ${when(a['created_at'])}',
                     style: const TextStyle(color: soft)),
+                Text(
+                    'Received €${_eur(a['received_eur'])} this period · resets ${when(a['period_end'])}'
+                    ' · all time €${_eur(a['received_total_eur'])}',
+                    style: const TextStyle(color: soft, fontSize: 12.5)),
               ]),
             ),
-            StatusChip('${a['status']}'),
+            StatusChip(a['status'] == 'active'
+                ? 'active'
+                : a['suspended_by_admin'] == true
+                    ? 'suspended'
+                    : 'inactive'),
             const SizedBox(width: 8),
             a['status'] == 'active'
                 ? OutlinedButton(
@@ -190,4 +198,12 @@ class _AccountsAdminPageState extends State<AccountsAdminPage> {
         ),
     ]);
   }
+}
+
+/// 1234.5 -> 1,234.50
+String _eur(dynamic v) {
+  final n = (v is num ? v : num.tryParse('$v') ?? 0).toDouble();
+  final parts = n.toStringAsFixed(2).split('.');
+  final whole = parts[0].replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+  return '$whole.${parts[1]}';
 }
